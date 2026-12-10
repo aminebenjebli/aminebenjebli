@@ -260,6 +260,28 @@ async function getPullRequestsByHour() {
   return hours;
 }
 
+// Pull request totals: opened (all states), merged, still open, and PRs by other
+// people that this user reviewed. totalCount is one cheap request, no paging.
+async function getPullRequestStats() {
+  const data = await gql(
+    `query($login:String!, $q:String!){
+      user(login:$login){
+        all: pullRequests{ totalCount }
+        merged: pullRequests(states:MERGED){ totalCount }
+        open: pullRequests(states:OPEN){ totalCount }
+      }
+      reviewed: search(query:$q, type:ISSUE){ issueCount }
+    }`,
+    { login: USER, q: `is:pr reviewed-by:${USER} -author:${USER}` }
+  );
+  return {
+    opened: data.user.all.totalCount,
+    merged: data.user.merged.totalCount,
+    open: data.user.open.totalCount,
+    reviewed: data.reviewed.issueCount,
+  };
+}
+
 // Issues the user has opened, bucketed by hour. Same direct, unrestricted pattern.
 async function getIssuesByHour() {
   const hours = new Array(24).fill(0);
@@ -421,6 +443,39 @@ function renderSVG(d) {
   o += rocket(837, 187, 23);
   o += t(712, 234, d.longestRange, 12, C.cyan, 600);
 
+  // Pull requests row: four numbers in one slim card. Everything below it is
+  // drawn inside a group shifted down by ROW_H, so its coordinates stay as they were.
+  const ROW_H = 100;
+  {
+    const p = d.prStats;
+    const fmt = v => (p ? v.toLocaleString('en-US') : '—');
+    const rate = p && p.opened ? Math.round((p.merged / p.opened) * 100) : 0;
+    const cells = [
+      { label: 'PRs opened', value: fmt(p?.opened), note: 'all time', color: '#FFB020' },
+      { label: 'Merged', value: fmt(p?.merged), note: p ? `${rate}% merge rate` : '', color: C.cyan, bar: p ? rate / 100 : 0 },
+      { label: 'Open now', value: fmt(p?.open), note: 'in review', color: C.light },
+      { label: 'PRs reviewed', value: fmt(p?.reviewed), note: 'for teammates', color: '#2DD4BF' },
+    ];
+    o += card(32, 270, 936, 84);
+    const cw = 936 / cells.length;
+    cells.forEach((c, i) => {
+      const x = 32 + i * cw + 24;
+      if (i > 0) o += `<line x1="${32 + i * cw}" x2="${32 + i * cw}" y1="288" y2="336" stroke="${C.grid}"/>`;
+      o += `<circle cx="${x + 4}" cy="294" r="4" fill="${c.color}"/>`;
+      o += t(x + 16, 298, c.label, 12, C.muted, 600);
+      o += t(x, 336, c.value, 30, C.text, 700, 'start', 'letter-spacing="-0.5"');
+      const vx = x + String(c.value).length * 17 + 10;
+      if (c.bar !== undefined) {
+        o += `<rect x="${vx}" y="314" width="80" height="5" rx="2.5" fill="${C.grid}"/>`;
+        o += `<rect x="${vx}" y="314" width="${(80 * c.bar).toFixed(1)}" height="5" rx="2.5" fill="${c.color}"/>`;
+        o += t(vx, 336, c.note, 11, C.cyan, 600);
+      } else {
+        o += t(vx, 336, c.note, 11, C.muted, 500);
+      }
+    });
+  }
+  o += `<g transform="translate(0,${ROW_H})">`;
+
   // Activity by hour: commits, PRs, reviews and issues stacked per hour
   const SERIES = [
     { key: 'commits', label: 'Commits', color: C.accent },   // #378ADD — the dashboard's anchor blue
@@ -526,8 +581,10 @@ function renderSVG(d) {
 
   o += langCard(32, 'Top languages by repository', d.langsByRepo);
   o += langCard(516, 'Top languages by commit', d.langsByCommit);
+  o += '</g>';
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="728" viewBox="0 0 1000 728">
+  const H = 728 + ROW_H;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="${H}" viewBox="0 0 1000 ${H}">
 <defs>
 <linearGradient id="bgG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#071630"/><stop offset="1" stop-color="#04101E"/></linearGradient>
 <radialGradient id="glow" cx="0.15" cy="0" r="0.8"><stop offset="0" stop-color="#185FA5" stop-opacity="0.35"/><stop offset="1" stop-color="#185FA5" stop-opacity="0"/></radialGradient>
@@ -536,10 +593,10 @@ function renderSVG(d) {
 <linearGradient id="ringG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22D3EE"/><stop offset="0.5" stop-color="#378ADD"/><stop offset="1" stop-color="#85B7EB"/></linearGradient>
 <linearGradient id="fireG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB020"/><stop offset="1" stop-color="#FF4D4D"/></linearGradient>
 </defs>
-<rect width="1000" height="728" rx="20" fill="url(#bgG)"/>
-<rect width="1000" height="728" rx="20" fill="url(#glow)"/>
-<rect width="1000" height="728" rx="20" fill="url(#glow2)"/>
-<rect x="0.5" y="0.5" width="999" height="727" rx="20" fill="none" stroke="#0C447C"/>
+<rect width="1000" height="${H}" rx="20" fill="url(#bgG)"/>
+<rect width="1000" height="${H}" rx="20" fill="url(#glow)"/>
+<rect width="1000" height="${H}" rx="20" fill="url(#glow2)"/>
+<rect x="0.5" y="0.5" width="999" height="${H - 1}" rx="20" fill="none" stroke="#0C447C"/>
 ${o}
 </svg>`;
 }
@@ -572,6 +629,11 @@ async function main() {
     safely('reviews by hour', getReviewsByHour()),
   ]);
   const activity = { commits: commitHours, prs: prHours, reviews: reviewHours, issues: issueHours };
+  // Also an enhancement: on failure the PR row shows dashes instead of failing the run.
+  const prStats = await getPullRequestStats().catch(err => {
+    console.error('Warning: pull request stats failed, showing dashes for this run:', err.message || err);
+    return null;
+  });
 
   const repoLangs = await getLanguagesForRepos(repoNames);
 
@@ -596,6 +658,7 @@ async function main() {
     longest: streaks.longest,
     longestRange: streaks.longestRange,
     activity,
+    prStats,
     langsByRepo: topLanguages(byRepoCounts, 5),
     langsByCommit: topLanguages(byCommitCounts, 5),
   };
